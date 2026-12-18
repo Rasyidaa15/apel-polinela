@@ -1,0 +1,134 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the requesting user has the 'admin' role in their user document
+    function isAdmin() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // =====================================================
+    // 1. USERS COLLECTION (users/{uid})
+    // =====================================================
+    // - Lecturers can read their own user doc. Admins can read all user docs.
+    // - Users can create their own document on registration with default role 'dosen' and status 'aktif'.
+    // - Lecturers can update their own doc, BUT CANNOT alter 'role' or 'status_akun'.
+    // - 'face_id' and 'device_id' can only be set by the owner when currently empty (null / not exists).
+    // - Only admin can reset 'face_id' or 'device_id', or update 'status_akun'.
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      allow create: if isOwner(userId) &&
+        request.resource.data.role == 'dosen' &&
+        request.resource.data.status_akun == 'aktif';
+
+      allow update: if isAdmin() || (
+        isOwner(userId) &&
+        // Prevent lecturer from tampering with their role or account status
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.status_akun == resource.data.status_akun &&
+        // face_id can only be set by owner if it was previously unset/empty
+        (!('face_id' in request.resource.data) ||
+          !('face_id' in resource.data) ||
+          resource.data.face_id == null ||
+          request.resource.data.face_id == resource.data.face_id) &&
+        // device_id can only be set by owner if it was previously unset/empty
+        (!('device_id' in request.resource.data) ||
+          !('device_id' in resource.data) ||
+          resource.data.device_id == null ||
+          request.resource.data.device_id == resource.data.device_id)
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // =====================================================
+    // 2. JURUSAN COLLECTION (jurusan/{id})
+    // =====================================================
+    // - Everyone signed in can read the list of departments.
+    // - Only admin can manage academic departments.
+    match /jurusan/{id} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // =====================================================
+    // 3. APEL SESI COLLECTION (apel_sesi/{id})
+    // =====================================================
+    // - Everyone signed in can read apel sessions.
+    // - Only admin can create, update, or delete apel sessions.
+    match /apel_sesi/{sessionId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // =====================================================
+    // 4. ABSENSI COLLECTION (absensi/{sesiId_uid})
+    // =====================================================
+    // - Enforces single attendance per lecturer per session via composite document id "{sesiId}_{uid}".
+    // - Lecturers can create only their own doc if:
+    //   a) Document ID matches "{sesiId}_{request.auth.uid}".
+    //   b) request.time is between session's jam_buka and jam_tutup (fetched via get()).
+    //   c) waktu_absen == request.time (must use serverTimestamp, phone clock rejected).
+    //   d) metode is "wajah".
+    // - No update or delete allowed by lecturers (immutable attendance log).
+    // - Admins can read all records and create manual attendance entries.
+    match /absensi/{docId} {
+      allow read: if isAuthenticated() && (
+        resource.data.user_id == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.resource.data.user_id == request.auth.uid &&
+        docId == request.resource.data.sesi_id + '_' + request.auth.uid &&
+        request.resource.data.waktu_absen == request.time &&
+        request.resource.data.metode == 'wajah' &&
+        exists(/databases/$(database)/documents/apel_sesi/$(request.resource.data.sesi_id)) &&
+        request.time >= get(/databases/$(database)/documents/apel_sesi/$(request.resource.data.sesi_id)).data.jam_buka &&
+        request.time <= get(/databases/$(database)/documents/apel_sesi/$(request.resource.data.sesi_id)).data.jam_tutup
+      );
+
+      allow update: if false; // Attendance records are immutable once submitted
+      allow delete: if isAdmin();
+    }
+
+    // =====================================================
+    // 5. IZIN COLLECTION (izin/{id})
+    // =====================================================
+    // - Lecturers can read their own leave requests. Admins can read all.
+    // - Lecturers can create leave requests with initial status "menunggu".
+    // - Only admins can update leave requests (approval / rejection / notes).
+    match /izin/{izinId} {
+      allow read: if isAuthenticated() && (
+        resource.data.user_id == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isAuthenticated() &&
+        request.resource.data.user_id == request.auth.uid &&
+        request.resource.data.status == 'menunggu';
+
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // =====================================================
+    // 6. LOG AKTIVITAS (log_aktivitas/{id})
+    // =====================================================
+    // - Admin audit log: strictly readable and writable only by administrators.
+    match /log_aktivitas/{logId} {
+      allow read, write: if isAdmin();
+    }
+  }
+}

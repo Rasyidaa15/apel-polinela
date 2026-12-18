@@ -1,0 +1,27 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Leave request attachments (doctor notes, official letters, evidence)
+    // Uploaded to path: izin_lampiran/{userId}/{fileName}
+    match /izin_lampiran/{userId}/{fileName} {
+      // Owner and authenticated staff/admin can read attachments
+      allow read: if isAuthenticated();
+
+      // Only the authenticated lecturer can upload to their own folder
+      // Restricts file size to a maximum of 10MB
+      allow write: if isOwner(userId) &&
+        request.resource.size < 10 * 1024 * 1024 &&
+        (request.resource.contentType.matches('image/.*') ||
+         request.resource.contentType == 'application/pdf');
+    }
+  }
+}

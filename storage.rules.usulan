@@ -1,0 +1,33 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Cek role admin di Firestore (memerlukan akses lintas layanan Firestore-Storage)
+    function isAdmin() {
+      return isAuthenticated() &&
+        firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Lampiran izin (surat sakit, surat tugas, dokumen medis)
+    // Path: izin_lampiran/{userId}/{fileName}
+    match /izin_lampiran/{userId}/{fileName} {
+      // Hanya pemilik berkas dan admin yang boleh membaca lampiran
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Hanya pemilik akun yang boleh mengunggah ke foldernya sendiri (maks 10MB, gambar/PDF)
+      allow write: if isOwner(userId) &&
+        request.resource.size < 10 * 1024 * 1024 &&
+        (request.resource.contentType.matches('image/.*') ||
+         request.resource.contentType == 'application/pdf');
+    }
+  }
+}
